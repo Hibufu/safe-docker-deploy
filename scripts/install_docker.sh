@@ -1,76 +1,87 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 parse_args "$@"
 
-LOG_FILE="$SCRIPT_DIR/../logs/install_docker.log"
+LOG_FILE="$(log_dir)/install_docker.log"
+trap 'on_error "${LINENO}" "$?"; show_log_hint "$LOG_FILE"' ERR
 
 banner_main
-step "Installation Docker (mode idempotent)"
+section "Docker installation"
 step "Log : $LOG_FILE"
-echo "[$(stamp)] install_docker START (NO_COLOR=$NO_COLOR)" >> "$LOG_FILE"
+echo "[$(stamp)] install_docker START (NO_COLOR=$NO_COLOR DEMO_MODE=$DEMO_MODE)" >> "$LOG_FILE"
 
-log() { echo "[$(stamp)] $*" >> "$LOG_FILE"; }
+require_root_or_sudo
+require_debian_family
+require_cmd curl
+require_cmd apt-get
+require_cmd systemctl
 
-# --- Détection Docker ---
-step "Détection de Docker existant"
-progress "Checking Docker" 0.8 24
-
-if command -v docker >/dev/null 2>&1 \
-   && systemctl is-active --quiet docker \
-   && docker compose version >/dev/null 2>&1; then
-
-  ok "Docker est déjà installé et fonctionnel"
-  log "Docker already installed – skipping installation"
+if docker --version >>"$LOG_FILE" 2>&1 && docker compose version >>"$LOG_FILE" 2>&1; then
+  ok "Docker et Docker Compose sont déjà installés"
   exit 0
-else
-  warn "Docker non détecté ou incomplet – installation requise"
-  log "Docker missing or incomplete – proceeding with install"
 fi
 
-# --- Installation ---
-step "[1/6] Mise à jour des paquets"
-progress "Updating packages" 1.0 28
-log "apt update && apt upgrade"
-sudo apt update >> "$LOG_FILE" 2>&1
-sudo apt upgrade -y >> "$LOG_FILE" 2>&1
-ok "Paquets à jour"
+section "System preparation"
 
-step "[2/6] Dépendances"
-progress "Installing dependencies" 0.8 28
-sudo apt install -y ca-certificates curl gnupg lsb-release >> "$LOG_FILE" 2>&1
+step "[1/6] Mise à jour de l'index APT"
+spinner "Updating package index" 2
+sudo apt-get update >>"$LOG_FILE" 2>&1
+ok "Index APT mis à jour"
+pause_brief
+
+step "[2/6] Installation des dépendances"
+spinner "Installing dependencies" 2
+sudo apt-get install -y \
+  ca-certificates \
+  curl \
+  gnupg \
+  lsb-release >>"$LOG_FILE" 2>&1
 ok "Dépendances installées"
+pause_brief
 
-step "[3/6] Clé GPG Docker"
-progress "Adding Docker GPG key" 0.8 28
-sudo mkdir -p /etc/apt/keyrings >> "$LOG_FILE" 2>&1
+step "[3/6] Préparation du dépôt Docker"
+spinner "Preparing Docker repository" 2
+sudo install -m 0755 -d /etc/apt/keyrings >>"$LOG_FILE" 2>&1
 curl -fsSL https://download.docker.com/linux/debian/gpg \
-  | sudo gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg >> "$LOG_FILE" 2>&1
-ok "Clé GPG Docker ajoutée"
+  | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg >>"$LOG_FILE" 2>&1
+sudo chmod a+r /etc/apt/keyrings/docker.gpg >>"$LOG_FILE" 2>&1
 
-step "[4/6] Dépôt Docker"
-progress "Adding Docker repository" 0.6 28
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] \
-https://download.docker.com/linux/debian $(lsb_release -cs) stable" \
-| sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-
-sudo apt update >> "$LOG_FILE" 2>&1
+echo \
+  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
 ok "Dépôt Docker configuré"
+pause_brief
 
-step "[5/6] Installation Docker Engine + Compose"
-progress "Installing Docker" 1.0 28
-sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin >> "$LOG_FILE" 2>&1
+step "[4/6] Mise à jour APT avec le dépôt Docker"
+spinner "Refreshing package sources" 2
+sudo apt-get update >>"$LOG_FILE" 2>&1
+ok "Sources APT rafraîchies"
+pause_brief
+
+step "[5/6] Installation de Docker Engine"
+spinner "Installing Docker engine" 3
+sudo apt-get install -y \
+  docker-ce \
+  docker-ce-cli \
+  containerd.io \
+  docker-buildx-plugin \
+  docker-compose-plugin >>"$LOG_FILE" 2>&1
 ok "Docker installé"
+pause_brief
 
-step "[6/6] Vérification finale"
-progress "Verifying installation" 0.6 28
-if docker --version >> "$LOG_FILE" 2>&1 && docker compose version >> "$LOG_FILE" 2>&1; then
+step "[6/6] Activation et vérification"
+spinner "Starting Docker service" 2
+sudo systemctl enable --now docker >>"$LOG_FILE" 2>&1
+
+if docker --version >>"$LOG_FILE" 2>&1 && docker compose version >>"$LOG_FILE" 2>&1; then
   ok "Docker et Docker Compose opérationnels"
 else
-  err "Docker installé mais non fonctionnel (voir log)"
+  err "Docker semble installé mais non fonctionnel"
   exit 1
 fi
 
 ok "Installation Docker terminée avec succès"
+show_log_hint "$LOG_FILE"

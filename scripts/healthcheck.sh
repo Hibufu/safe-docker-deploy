@@ -1,51 +1,53 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
+parse_args "$@"
 
-# --- Parse options + URL ---
-NO_COLOR_LOCAL=0
+LOG_FILE="$(log_dir)/healthcheck.log"
+trap 'on_error "${LINENO}" "$?"; show_log_hint "$LOG_FILE"' ERR
+
 URL="http://localhost:8080"
+CONTAINER_NAME="miniscript_web"
 
 for arg in "$@"; do
   case "$arg" in
-    --no-color) NO_COLOR_LOCAL=1 ;;
+    --no-color|--quiet) ;;
     http://*|https://*) URL="$arg" ;;
+    --container=*) CONTAINER_NAME="${arg#*=}" ;;
   esac
 done
 
-# appliquer no-color si demandé
-if [ "$NO_COLOR_LOCAL" = "1" ]; then
-  NO_COLOR=1
-fi
-set_styles
-
-LOG_FILE="$SCRIPT_DIR/../logs/healthcheck.log"
-
 banner_health
-step "Healthcheck du service"
 step "URL testée : $URL"
+step "Conteneur attendu : $CONTAINER_NAME"
 step "Log : $LOG_FILE"
+echo "[$(stamp)] healthcheck START url=$URL container=$CONTAINER_NAME" >> "$LOG_FILE"
 
-echo "[$(stamp)] Healthcheck lancé sur $URL (NO_COLOR=$NO_COLOR)" >> "$LOG_FILE"
+require_cmd docker
+require_cmd curl
 
-progress "Running healthcheck" 1 20
-
-if docker ps --format '{{.Names}}' | grep -q miniscript_web; then
-  ok "Conteneur miniscript_web présent"
+step "[1/2] Vérification du conteneur"
+progress "Checking container state" 0.02 18
+if docker ps --format '{{.Names}}' | grep -qx "$CONTAINER_NAME"; then
+  ok "Conteneur '$CONTAINER_NAME' actif"
   echo "[$(stamp)] container OK" >> "$LOG_FILE"
 else
-  err "Conteneur miniscript_web ABSENT"
+  err "Conteneur '$CONTAINER_NAME' absent ou arrêté"
   echo "[$(stamp)] container FAIL" >> "$LOG_FILE"
   exit 1
 fi
 
-if curl -fsS "$URL" >/dev/null; then
+step "[2/2] Vérification HTTP"
+progress "Checking HTTP response" 0.02 18
+if curl -fsS "$URL" >/dev/null 2>&1; then
   ok "HTTP répond correctement"
   echo "[$(stamp)] http OK" >> "$LOG_FILE"
-  exit 0
 else
-  err "HTTP ne répond PAS"
+  err "HTTP ne répond pas"
   echo "[$(stamp)] http FAIL" >> "$LOG_FILE"
   exit 1
 fi
+
+ok "Healthcheck validé"

@@ -1,0 +1,9 @@
+# Logs (local only)
+logs/*.log
+
+# Environment files
+docker/.env
+
+# Editor / OS
+.vscode/
+.DS_Store

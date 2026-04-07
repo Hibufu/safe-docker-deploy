@@ -158,7 +158,6 @@ Operational documentation is available in `docs/runbook.md`.
 
 ## Author
 
-Seb  
-TSSR graduate building hands-on Linux and DevOps projects  
-Project built for learning and portfolio purposes
+HiBUFU 
+DevOps project built for learning and portfolio purposes.
 
